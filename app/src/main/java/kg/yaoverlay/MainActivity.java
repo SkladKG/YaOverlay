@@ -1,5 +1,6 @@
 package kg.yaoverlay;
 
+import android.Manifest;
 import android.app.Activity;
 import android.content.Intent;
 import android.content.SharedPreferences;
@@ -8,7 +9,6 @@ import android.os.Build;
 import android.os.Bundle;
 import android.provider.Settings;
 import android.text.InputType;
-import android.view.ViewGroup;
 import android.widget.Button;
 import android.widget.CheckBox;
 import android.widget.EditText;
@@ -17,7 +17,7 @@ import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
 
-/** Экран настроек: размеры окон, задержка, автозапуск, кнопка «Проверить». */
+/** Настройки: разрешения, автозапуск, адрес карты, сброс окна. */
 public class MainActivity extends Activity {
     private SharedPreferences p;
     private LinearLayout root;
@@ -33,42 +33,60 @@ public class MainActivity extends Activity {
         sv.addView(root);
         setContentView(sv);
 
-        title("Я.Оверлей — Навигатор и Музыка поверх экрана");
+        title("Я.Оверлей — Яндекс Карты и Музыка поверх экрана");
 
         button("1. Разрешить показ поверх других окон", v -> {
             if (Build.VERSION.SDK_INT >= 23)
                 startActivity(new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
                         Uri.parse("package:" + getPackageName())));
         });
+        button("2. Разрешить геолокацию (для карты)", v -> {
+            if (Build.VERSION.SDK_INT >= 23)
+                requestPermissions(new String[]{Manifest.permission.ACCESS_FINE_LOCATION,
+                        Manifest.permission.ACCESS_COARSE_LOCATION}, 1);
+        });
+        button("3. Доступ к музыке (уведомления)", v -> {
+            try {
+                startActivity(new Intent("android.settings.ACTION_NOTIFICATION_LISTENER_SETTINGS"));
+            } catch (Exception e) {
+                Toast.makeText(this, "На магнитоле нет этого экрана — используйте команду ADB ниже",
+                        Toast.LENGTH_LONG).show();
+            }
+        });
 
-        check("Автозапуск при включении", "autostart");
+        title("Запуск");
+        check("Показывать окно при включении", "autostart");
         number("Задержка после загрузки, сек", "delay", 15);
 
-        title("Яндекс Навигатор");
-        check("Открывать", "navi_on");
-        rect("navi");
+        title("Адрес карты");
+        EditText url = new EditText(this);
+        url.setSingleLine(true);
+        url.setText(p.getString("url", Prefs.DEFAULT_URL));
+        root.addView(url);
 
-        title("Яндекс Музыка");
-        check("Открывать", "music_on");
-        rect("music");
-
-        button("Сохранить и проверить сейчас", v -> {
-            startSvc();
-            Launcher.launchAll(this);
+        button("Показать окно сейчас", v -> {
+            p.edit().putString("url", url.getText().toString().trim()).apply();
+            startSvc("show");
         });
-        button("Запустить плавающую кнопку", v -> startSvc());
+        button("Вернуть окно на место и стандартный размер", v -> {
+            p.edit().remove("win_x").remove("win_y").remove("win_w").remove("win_h").apply();
+            startSvc("reset");
+        });
         button("Остановить", v -> stopService(new Intent(this, OverlayService.class)));
 
         TextView hint = new TextView(this);
-        hint.setText("\nКнопка «Я» поверх экрана: тап — открыть окна заново, "
-                + "долгое нажатие — эти настройки, перетаскивание — переместить.\n\n"
-                + "Если приложения открываются на весь экран — на магнитоле выключен режим "
-                + "плавающих окон, его включают через ADB (см. README).");
+        hint.setTextIsSelectable(true);
+        hint.setText("\nОкно двигается за заголовок «✥ Яндекс Карты», размер меняется за уголок ⤡. "
+                + "Кнопка «—» прячет окно, красная «Я» — показывает/прячет, долгое нажатие на «Я» — эти настройки.\n\n"
+                + "Если пункты 1–3 не открываются на магнитоле, выдайте разрешения через ADB:\n"
+                + "adb shell appops set kg.yaoverlay SYSTEM_ALERT_WINDOW allow\n"
+                + "adb shell pm grant kg.yaoverlay android.permission.ACCESS_FINE_LOCATION\n"
+                + "adb shell cmd notification allow_listener kg.yaoverlay/kg.yaoverlay.MediaListener");
         root.addView(hint);
     }
 
-    private void startSvc() {
-        Intent s = new Intent(this, OverlayService.class);
+    private void startSvc(String cmd) {
+        Intent s = new Intent(this, OverlayService.class).putExtra("cmd", cmd);
         if (Build.VERSION.SDK_INT >= 26) startForegroundService(s); else startService(s);
     }
 
@@ -102,33 +120,16 @@ public class MainActivity extends Activity {
         et.setInputType(InputType.TYPE_CLASS_NUMBER);
         et.setText(String.valueOf(p.getInt(key, def)));
         et.setMinWidth(160);
-        et.setOnFocusChangeListener((v, f) -> {
-            if (!f) save(key, et);
-        });
         et.addTextChangedListener(new android.text.TextWatcher() {
             public void beforeTextChanged(CharSequence s, int a, int b, int c) {}
             public void onTextChanged(CharSequence s, int a, int b, int c) {}
-            public void afterTextChanged(android.text.Editable s) { save(key, et); }
+            public void afterTextChanged(android.text.Editable s) {
+                try { p.edit().putInt(key, Integer.parseInt(s.toString().trim())).apply(); }
+                catch (NumberFormatException ignored) { }
+            }
         });
         row.addView(tv);
-        row.addView(et, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT));
+        row.addView(et);
         root.addView(row);
-    }
-
-    private void rect(String key) {
-        int[] d = Prefs.defaults(key);
-        number("X (отступ слева)", key + "_x", d[0]);
-        number("Y (отступ сверху)", key + "_y", d[1]);
-        number("Ширина", key + "_w", d[2]);
-        number("Высота", key + "_h", d[3]);
-    }
-
-    private void save(String key, EditText et) {
-        try {
-            p.edit().putInt(key, Integer.parseInt(et.getText().toString().trim())).apply();
-        } catch (NumberFormatException e) {
-            Toast.makeText(this, "Нужно число", Toast.LENGTH_SHORT).show();
-        }
     }
 }
